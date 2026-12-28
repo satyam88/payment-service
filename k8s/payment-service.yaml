@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-service
+spec:
+  # One pod, because each pod has its own in-memory database.
+  # With a shared database, use 2 or more.
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1          # start the new pod first
+      maxUnavailable: 0    # stop the old pod only when the new one is ready
+  selector:
+    matchLabels:
+      app: payment-service
+  template:
+    metadata:
+      labels:
+        app: payment-service
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: payment-service
+          image: IMAGE     # the pipeline writes the ACR image here
+          ports:
+            - containerPort: 8081
+          startupProbe:    # up to 5 minutes to start
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8081
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:  # no traffic until this is OK
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8081
+          livenessProbe:   # restart the container if this fails
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8081
+          lifecycle:
+            preStop:       # let running requests finish
+              exec:
+                command: ["sleep", "10"]
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-service
+spec:
+  type: LoadBalancer       # gives the service a public IP
+  selector:
+    app: payment-service
+  ports:
+    - port: 80
+      targetPort: 8081

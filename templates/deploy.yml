@@ -15,29 +15,42 @@ stages:
       - deployment: Deploy
         environment: ${{ parameters.environmentName }}
         variables:
-          appName: payment-service-${{ parameters.environmentName }}-$(suffix)
+          namespace: ${{ parameters.environmentName }}
         strategy:
           runOnce:
             deploy:
               steps:
-                - task: AzureWebAppContainer@1
-                  displayName: Deploy the image
+                - checkout: self
+
+                - task: AzureCLI@2
+                  displayName: Deploy to AKS
                   inputs:
                     azureSubscription: $(serviceConnection)
-                    appName: $(appName)
-                    containers: $(image)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -e
+                      az aks get-credentials --name $(cluster) \
+                        --resource-group $(resourceGroup)
+                      kubectl config set-context --current \
+                        --namespace $(namespace)
 
-                - script: |
-                    url=https://$(appName).azurewebsites.net/actuator/info
-                    for attempt in $(seq 1 30); do
-                      body=$(curl -fsS --max-time 15 "$url" || true)
-                      echo "Attempt $attempt: $body"
-                      if echo "$body" | grep -qF '"$(Build.BuildId)"'; then
-                        echo "Version $(Build.BuildId) is live"
-                        exit 0
+                      sed "s|IMAGE|$(image)|" k8s/payment-service.yaml \
+                        | kubectl apply -f -
+
+                      # Wait for the new pod. If it fails, go back.
+                      if ! kubectl rollout status \
+                        deployment/payment-service --timeout=6m; then
+                        kubectl get pods
+                        kubectl rollout undo deployment/payment-service || true
+                        echo "##vso[task.logissue type=error]Rollout failed"
+                        exit 1
                       fi
-                      sleep 15
-                    done
-                    echo "##vso[task.logissue type=error]New version is not live"
-                    exit 1
-                  displayName: Check the new version is live
+
+                      # Ask the running service for its version.
+                      svc=/api/v1/namespaces/$(namespace)/services
+                      info=$(kubectl get --raw \
+                        "$svc/payment-service:80/proxy/actuator/info")
+                      echo "$info"
+                      echo "$info" | grep -F '"$(Build.BuildId)"'
+                      kubectl get service payment-service

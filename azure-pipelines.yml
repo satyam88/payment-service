@@ -16,6 +16,8 @@ variables:
   approver: you@example.com       # change: who may approve prod
   serviceConnection: sc-payment-service
   registry: acrpayment$(suffix)
+  resourceGroup: rg-payment-service
+  cluster: aks-payment-service
   image: $(registry).azurecr.io/payment-service:$(Build.BuildId)
 
 stages:

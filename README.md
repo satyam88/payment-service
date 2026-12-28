@@ -45,13 +45,14 @@ The API has no sign-in. Add authentication before any real use.
 
 ## Azure DevOps pipeline
 
-Push to `main` -> build and test -> image to Azure Container Registry -> dev -> manual approval -> prod.
+Push to `main` -> build and test -> image to Azure Container Registry -> AKS dev -> manual approval -> AKS prod.
 
 | File | Purpose |
 |---|---|
 | `azure-pipelines.yml` | The pipeline, with the manual approval stage |
-| `templates/deploy.yml` | Deploy stage reused for dev and prod |
-| `infra/setup.sh` | One-time setup: registry, App Service plan, two web apps (billed) |
+| `templates/deploy.yml` | Deploy stage reused for dev and prod. It rolls back if the new pod is not ready |
+| `k8s/payment-service.yaml` | Kubernetes Deployment and Service |
+| `infra/setup.sh` | One-time setup: registry and AKS cluster with namespaces `dev` and `prod` (billed) |
 
 Before the first run, set `suffix` and `approver` in `azure-pipelines.yml`, and the same suffix in
 `infra/setup.sh`.

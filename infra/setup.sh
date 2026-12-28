@@ -1,32 +1,24 @@
 #!/bin/bash
-# One-time setup: registry, App Service plan and the two web apps.
+# One-time setup: container registry and AKS cluster.
 set -e
-SUFFIX=abc123        # change: lowercase letters and numbers, unique
+SUFFIX=abc123            # change: lowercase letters and numbers, unique
+NODE_SIZE=Standard_D2as_v6   # change if your subscription can't use it
 RG=rg-payment-service
 ACR=acrpayment$SUFFIX
+AKS=aks-payment-service
 
-az provider register --namespace Microsoft.Web --wait
 az provider register --namespace Microsoft.ContainerRegistry --wait
+az provider register --namespace Microsoft.ContainerService --wait
 
 az group create --name $RG --location centralindia
 az acr create --name $ACR --resource-group $RG --sku Basic
-az appservice plan create --name plan-payment-service \
-  --resource-group $RG --is-linux --sku B1
 
-ACR_ID=$(az acr show --name $ACR --query id --output tsv)
+# --attach-acr lets the cluster pull images without a password.
+az aks create --name $AKS --resource-group $RG \
+  --tier free --node-count 1 --node-vm-size $NODE_SIZE \
+  --attach-acr $ACR --no-ssh-key
 
-for ENV in dev prod; do
-  APP=payment-service-$ENV-$SUFFIX
-  # A sample image for now. The pipeline replaces it.
-  az webapp create --name $APP --resource-group $RG \
-    --plan plan-payment-service --https-only true \
-    --container-image-name mcr.microsoft.com/appsvc/staticsite:latest
-
-  # Let the web app pull from ACR with its own identity, no password.
-  az webapp identity assign --name $APP --resource-group $RG \
-    --role AcrPull --scope $ACR_ID
-  az webapp config set --name $APP --resource-group $RG \
-    --acr-use-identity true --acr-identity '[system]'
-  az webapp config appsettings set --name $APP --resource-group $RG \
-    --settings WEBSITES_PORT=8081
-done
+# One namespace for each environment.
+az aks get-credentials --name $AKS --resource-group $RG
+kubectl create namespace dev
+kubectl create namespace prod
