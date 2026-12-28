@@ -1,0 +1,91 @@
+# Test -> image to ACR -> dev -> manual approval -> prod
+trigger:
+  branches:
+    include:
+      - main
+
+# Pull requests on GitHub run the build stage only.
+pr:
+  - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  suffix: abc123                  # change: same value as in setup.sh
+  approver: you@example.com       # change: who may approve prod
+  serviceConnection: sc-payment-service
+  registry: acrpayment$(suffix)
+  image: $(registry).azurecr.io/payment-service:$(Build.BuildId)
+
+stages:
+  - stage: Build
+    displayName: Build, test and push image
+    jobs:
+      - job: Build
+        steps:
+          - task: JavaToolInstaller@1
+            displayName: Use Java 17
+            inputs:
+              versionSpec: '17'
+              jdkArchitectureOption: x64
+              jdkSourceOption: PreInstalled
+
+          - script: bash ./mvnw -B verify
+            displayName: Build and test
+
+          - task: PublishTestResults@2
+            displayName: Publish test results
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFiles: target/surefire-reports/TEST-*.xml
+              failTaskOnMissingResultsFile: true
+
+          - script: |
+              docker build --build-arg APP_VERSION=$(Build.BuildId) \
+                -t $(image) .
+            displayName: Build Docker image
+
+          # Pull requests build the image but do not push it.
+          - task: AzureCLI@2
+            displayName: Push image to ACR
+            condition: >-
+              and(succeeded(),
+              eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            inputs:
+              azureSubscription: $(serviceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -e
+                az acr login --name $(registry)
+                docker push $(image)
+
+  - template: templates/deploy.yml
+    parameters:
+      environmentName: dev
+      dependsOn: Build
+
+  - stage: Approve_prod
+    displayName: Manual approval
+    dependsOn: Deploy_dev
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: Approve
+        pool: server
+        timeoutInMinutes: 1500    # must be longer than the task
+        steps:
+          - task: ManualValidation@1
+            displayName: Wait for a yes
+            timeoutInMinutes: 1440  # 1 day, then rejected
+            inputs:
+              notifyUsers: $(approver)
+              approvers: $(approver)
+              allowApproversToApproveTheirOwnRuns: true
+              instructions: Check the dev app, then resume to deploy to prod.
+              onTimeout: reject
+
+  - template: templates/deploy.yml
+    parameters:
+      environmentName: prod
+      dependsOn: Approve_prod
